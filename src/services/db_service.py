@@ -36,10 +36,10 @@ env_path = Path(__file__).parent.parent.parent / "Resources" / ".env"
 load_dotenv(dotenv_path=env_path)
 
 SUPABASE_URL = os.getenv('SUPABASE_URL')
-SUPABASE_KEY = os.getenv('SUPABASE_KEY')
+SUPABASE_SERVICE_ROLE_KEY = os.getenv('SUPABASE_SERVICE_ROLE_KEY')
 
-if not SUPABASE_URL or not SUPABASE_KEY:
-    raise ValueError("SUPABASE_URL and SUPABASE_KEY must be set in .env")
+if not SUPABASE_URL or not SUPABASE_SERVICE_ROLE_KEY:
+    raise ValueError("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set in .env")
 
 
 class SupabaseService:
@@ -51,9 +51,9 @@ class SupabaseService:
     """
     
     def __init__(self):
-        """Initialize Supabase client"""
-        self.supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
-        logger.info("✓ Supabase REST API client initialized")
+        """Initialize Supabase client with service role key (bypasses RLS)"""
+        self.supabase = create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
+        logger.info("✓ Supabase REST API client initialized with service role key")
     
     # ========================================================================
     # INVESTOR PROFILES

@@ -222,6 +222,50 @@ class EmailFetcher:
             logger.error(f"✗ Error extracting metadata: {e}")
             return {}
     
+    def extract_email_body(self, msg: Message) -> str:
+        """
+        Extract email body content (text and HTML)
+        
+        Args:
+            msg: email.message.Message object
+            
+        Returns:
+            Combined email body content as string
+        """
+        try:
+            body = ""
+            
+            if msg.is_multipart():
+                for part in msg.walk():
+                    content_type = part.get_content_type()
+                    content_disposition = str(part.get("Content-Disposition"))
+                    
+                    # Skip attachments, only get body content
+                    if "attachment" not in content_disposition:
+                        try:
+                            payload = part.get_payload(decode=True)
+                            if payload:
+                                charset = part.get_content_charset() or 'utf-8'
+                                content = payload.decode(charset, errors='ignore')
+                                body += content + "\n"
+                        except:
+                            continue
+            else:
+                # Single part message
+                try:
+                    payload = msg.get_payload(decode=True)
+                    if payload:
+                        charset = msg.get_content_charset() or 'utf-8'
+                        body = payload.decode(charset, errors='ignore')
+                except:
+                    body = str(msg.get_payload())
+            
+            return body.strip()
+            
+        except Exception as e:
+            logger.error(f"Error extracting email body: {e}")
+            return ""
+    
     def extract_zip_attachments(self, msg: Message) -> List[Dict[str, Any]]:
         """
         Extract ZIP file attachments from email
@@ -336,10 +380,12 @@ class EmailFetcher:
                 logger.info(f"ℹ Email already processed: {metadata.get('subject')}")
                 continue
             
-            # Extract attachments
+            # Extract attachments and email body
             attachments = self.extract_zip_attachments(msg)
+            email_body = self.extract_email_body(msg)
             
-            if attachments:
+            # For KFintech, we want emails with either attachments OR download links
+            if attachments or email_body:
                 emails.append({
                     'email_uid': email_uid,
                     'sender_email': metadata.get('sender'),
@@ -347,6 +393,7 @@ class EmailFetcher:
                     'received_date': metadata.get('received_date'),
                     'data_source': 'KFintech',
                     'attachments': attachments,
+                    'email_body': email_body,  # Add email body for link extraction
                     'message_id': msg_id,
                 })
         

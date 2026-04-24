@@ -60,7 +60,9 @@ DATA_SOURCE_CONFIG = {
             'Portfolio Statement',
             'Holdings Report',
             'Transaction Report'
-        ]
+        ],
+        'zip_password': os.getenv('CAMS_ZIP_PASSWORD', ''),  # Add CAMS preset password
+        'file_type': 'zip'  # CAMS sends ZIP attachments
     },
     'KFintech': {
         'sender_domain': '@kfintech.com',
@@ -70,7 +72,9 @@ DATA_SOURCE_CONFIG = {
             'Portfolio Statement',
             'Holdings Report',
             'eKYC Mailback'
-        ]
+        ],
+        'zip_password': os.getenv('KFIN_ZIP_PASSWORD', ''),  # Add KFIN preset password
+        'file_type': 'link'  # KFIN sends download links
     }
 }
 

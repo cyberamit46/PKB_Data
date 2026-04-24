@@ -5,11 +5,18 @@ Handles decryption, file extraction, and DBF parsing to Python dictionaries
 
 import logging
 import os
+import re
+import requests
 from io import BytesIO
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Tuple
 import tempfile
 import shutil
+
+# Import config for preset passwords
+import sys
+sys.path.insert(0, str(Path(__file__).parent.parent.parent))
+import config
 
 try:
     import pyzipper
@@ -194,7 +201,296 @@ class FileProcessor:
         
         return 'unknown'
     
-    def process_zip_file(self, zip_content: BytesIO, password: str, 
+    def extract_kfin_download_links(self, email_content: str) -> List[str]:
+        """
+        Extract KFintech download links from email content
+        
+        Args:
+            email_content: Email body text/HTML
+            
+        Returns:
+            List of download URLs for .dbf files
+        """
+        links = []
+        
+        try:
+            # Common patterns for KFintech download links
+            patterns = [
+                r'https?://[^\s<"]*\.dbf[^\s<"]*',
+                r'https?://[^\s<"]*download[^\s<"]*',
+                r'https?://[^\s<"]*kfintech[^\s<"]*',
+                r'href=[\'"](https?://[^\'"]*\.dbf[^\'"]*)[\'"]',
+                r'href=[\'"](https?://[^\'"]*download[^\'"]*)[\'"]',
+                r'href=[\'"](https?://[^\'"]*)[\'"]',  # Catch all href links
+                r'https?://[^\s<"]*',  # Catch all URLs
+            ]
+            
+            for pattern in patterns:
+                matches = re.findall(pattern, email_content, re.IGNORECASE)
+                links.extend(matches)
+            
+            # Clean up duplicates and filter for relevant links
+            unique_links = list(set(links))
+            kfin_links = [link for link in unique_links if 
+                         '.dbf' in link.lower() or 
+                         'download' in link.lower() or 
+                         'kfintech' in link.lower() or
+                         'report' in link.lower() or
+                         'ref.' in link.lower()]
+            
+            logger.info(f"Found {len(kfin_links)} KFintech download links")
+            return kfin_links
+            
+        except Exception as e:
+            logger.error(f"Error extracting KFintech links: {e}")
+            return []
+    
+    def download_kfin_file(self, url: str, password: str = None) -> Optional[BytesIO]:
+        """
+        Download file from KFintech URL
+        
+        Args:
+            url: Download URL
+            password: Password for encrypted file (if needed)
+            
+        Returns:
+            BytesIO object with file content
+        """
+        try:
+            response = requests.get(url, timeout=30)
+            response.raise_for_status()
+            
+            content = BytesIO(response.content)
+            logger.info(f"Downloaded file from {url} ({len(response.content)} bytes)")
+            
+            return content
+            
+        except Exception as e:
+            logger.error(f"Error downloading from {url}: {e}")
+            return None
+    
+    def process_csv_file(self, csv_content: BytesIO, password: str = None, 
+                        data_source: str = 'KFintech') -> Dict[str, Any]:
+        """
+        Process CSV file (password-protected or regular):
+        1. Handle password protection if needed
+        2. Parse CSV data
+        3. Convert to holdings and transactions format
+        
+        Args:
+            csv_content: BytesIO object with CSV file
+            password: Password for encrypted file (if needed)
+            data_source: Data source identifier
+            
+        Returns:
+            Dictionary with holdings, transactions, and metadata
+        """
+        import pandas as pd
+        import zipfile
+        import io
+        
+        result = {
+            'holdings': [],
+            'transactions': [],
+            'metadata': {
+                'data_source': data_source,
+                'num_files': 0,
+                'success': False,
+                'error': None
+            }
+        }
+        
+        try:
+            logger.info(f"Processing CSV file from {data_source}")
+            
+            # Reset file pointer
+            csv_content.seek(0)
+            
+            # Try to detect if it's a password-protected ZIP containing CSV
+            try:
+                with zipfile.ZipFile(csv_content) as zip_file:
+                    logger.info("Detected ZIP file containing CSV")
+                    
+                    # Use preset password if not provided
+                    if not password:
+                        password = self._get_preset_password(data_source)
+                    
+                    # Extract CSV files from ZIP
+                    csv_files = [f for f in zip_file.namelist() if f.lower().endswith('.csv')]
+                    
+                    if csv_files:
+                        for csv_file in csv_files:
+                            try:
+                                with zip_file.open(csv_file, pwd=password.encode()) as file:
+                                    csv_data = file.read().decode('utf-8')
+                                    df = pd.read_csv(io.StringIO(csv_data))
+                                    
+                                    # Process CSV data
+                                    holdings, transactions = self._process_csv_dataframe(df, data_source)
+                                    result['holdings'].extend(holdings)
+                                    result['transactions'].extend(transactions)
+                                    result['metadata']['num_files'] += 1
+                                    
+                            except Exception as e:
+                                logger.error(f"Error processing CSV {csv_file}: {e}")
+                                continue
+                    else:
+                        result['metadata']['error'] = "No CSV files found in ZIP"
+                        return result
+                        
+            except (zipfile.BadZipFile, RuntimeError):
+                # It's a direct CSV file, not a ZIP
+                logger.info("Processing direct CSV file")
+                
+                try:
+                    # Read CSV directly with multiple attempts
+                    csv_content.seek(0)
+                    csv_data = csv_content.read().decode('utf-8')
+                    
+                    # Try different CSV parsing options
+                    df = None
+                    for separator in [',', ';', '\t', '|']:
+                        try:
+                            df = pd.read_csv(io.StringIO(csv_data), sep=separator, on_bad_lines='skip')
+                            if len(df.columns) > 1:  # Valid CSV found
+                                break
+                        except:
+                            continue
+                    
+                    # If still not valid, try with different encodings
+                    if df is None or len(df.columns) <= 1:
+                        for encoding in ['utf-8', 'latin-1', 'cp1252']:
+                            try:
+                                csv_content.seek(0)
+                                csv_data_alt = csv_content.read().decode(encoding)
+                                df = pd.read_csv(io.StringIO(csv_data_alt), on_bad_lines='skip')
+                                if len(df.columns) > 1:
+                                    break
+                            except:
+                                continue
+                    
+                    if df is None or len(df.columns) <= 1:
+                        # Try to parse as fixed-width or other format
+                        logger.warning(f"CSV parsing failed, trying alternative parsing")
+                        df = pd.read_csv(io.StringIO(csv_data), skip_blank_lines=True, on_bad_lines='skip')
+                    
+                    # Process CSV data
+                    holdings, transactions = self._process_csv_dataframe(df, data_source)
+                    result['holdings'] = holdings
+                    result['transactions'] = transactions
+                    result['metadata']['num_files'] = 1
+                    
+                except Exception as e:
+                    logger.error(f"Error reading direct CSV: {e}")
+                    result['metadata']['error'] = f"CSV reading error: {e}"
+                    return result
+            
+            result['metadata']['success'] = True
+            logger.info(f"✅ CSV processing complete: {result['metadata']['num_files']} files, "
+                       f"{len(result['holdings'])} holdings, {len(result['transactions'])} transactions")
+            
+            return result
+            
+        except Exception as e:
+            logger.error(f"✗ CSV processing failed: {e}")
+            result['metadata']['error'] = str(e)
+            return result
+    
+    def _process_csv_dataframe(self, df: pd.DataFrame, data_source: str) -> tuple:
+        """
+        Process CSV DataFrame and convert to holdings/transactions format
+        
+        Args:
+            df: Pandas DataFrame with CSV data
+            data_source: Data source identifier
+            
+        Returns:
+            Tuple of (holdings_list, transactions_list)
+        """
+        holdings = []
+        transactions = []
+        
+        try:
+            # Determine CSV type based on columns
+            columns = [col.lower().strip() for col in df.columns]
+            
+            # Holdings/AUM related columns
+            holdings_keywords = ['folio', 'investor', 'aum', 'units', 'nav', 'value', 'scheme']
+            
+            # Transaction related columns  
+            transaction_keywords = ['transaction', 'purchase', 'redeem', 'sip', 'stp', 'swp', 'amount', 'date']
+            
+            is_holdings = any(keyword in ' '.join(columns) for keyword in holdings_keywords)
+            is_transactions = any(keyword in ' '.join(columns) for keyword in transaction_keywords)
+            
+            if is_holdings:
+                # Process as holdings data
+                for _, row in df.iterrows():
+                    holding = {
+                        'folio_number': self._safe_get(row, 'folio', 'folio_no', 'folio_number'),
+                        'investor_name': self._safe_get(row, 'investor', 'investor_name', 'name'),
+                        'scheme_name': self._safe_get(row, 'scheme', 'scheme_name', 'fund'),
+                        'units': self._safe_convert(row, 'units', 'balance_units', 'no_of_units'),
+                        'nav': self._safe_convert(row, 'nav', 'net_asset_value'),
+                        'current_value': self._safe_convert(row, 'value', 'aum', 'current_value', 'market_value'),
+                        'cost_value': self._safe_convert(row, 'cost', 'cost_value', 'purchase_value'),
+                        'data_source': data_source,
+                        'created_at': datetime.now().isoformat()
+                    }
+                    
+                    # Remove None values and add to holdings
+                    holding = {k: v for k, v in holding.items() if v is not None}
+                    if holding.get('investor_name') and holding.get('scheme_name'):
+                        holdings.append(holding)
+            
+            if is_transactions:
+                # Process as transactions data
+                for _, row in df.iterrows():
+                    transaction = {
+                        'folio_number': self._safe_get(row, 'folio', 'folio_no', 'folio_number'),
+                        'investor_name': self._safe_get(row, 'investor', 'investor_name', 'name'),
+                        'scheme_name': self._safe_get(row, 'scheme', 'scheme_name', 'fund'),
+                        'transaction_type': self._safe_get(row, 'type', 'transaction_type', 'transaction'),
+                        'transaction_date': self._safe_get(row, 'date', 'transaction_date', 'dt'),
+                        'amount': self._safe_convert(row, 'amount', 'value', 'transaction_amount'),
+                        'units': self._safe_convert(row, 'units', 'no_of_units'),
+                        'nav': self._safe_convert(row, 'nav', 'net_asset_value'),
+                        'data_source': data_source,
+                        'created_at': datetime.now().isoformat()
+                    }
+                    
+                    # Remove None values and add to transactions
+                    transaction = {k: v for k, v in transaction.items() if v is not None}
+                    if transaction.get('investor_name') and transaction.get('scheme_name'):
+                        transactions.append(transaction)
+            
+            logger.info(f"Processed CSV: {len(holdings)} holdings, {len(transactions)} transactions")
+            
+        except Exception as e:
+            logger.error(f"Error processing CSV DataFrame: {e}")
+        
+        return holdings, transactions
+    
+    def _safe_get(self, row, *possible_keys):
+        """Safely get value from row using multiple possible column names"""
+        for key in possible_keys:
+            if key in row and pd.notna(row[key]) and str(row[key]).strip():
+                return str(row[key]).strip()
+        return None
+    
+    def _safe_convert(self, row, *possible_keys):
+        """Safely convert numeric value from row using multiple possible column names"""
+        for key in possible_keys:
+            if key in row and pd.notna(row[key]):
+                try:
+                    # Remove commas and convert to float
+                    value = str(row[key]).replace(',', '').replace('₹', '').replace('Rs.', '').strip()
+                    return float(value) if value else None
+                except (ValueError, TypeError):
+                    continue
+        return None
+    
+    def process_zip_file(self, zip_content: BytesIO, password: str = None, 
                         data_source: str = 'CAMS') -> Dict[str, Any]:
         """
         Complete ZIP processing workflow:
@@ -227,6 +523,17 @@ class FileProcessor:
             }
         }
         
+        # Use preset password if none provided
+        if not password:
+            preset_password = config.DATA_SOURCE_CONFIG.get(data_source, {}).get('zip_password', '')
+            if preset_password:
+                password = preset_password
+                logger.info(f"Using preset password for {data_source}")
+            else:
+                logger.warning(f"No password provided for {data_source} and no preset found")
+                result['metadata']['error'] = 'No password available'
+                return result
+        
         # Create temporary extract directory
         extract_dir = os.path.join(self.temp_dir, f'zip_extract_{id(zip_content)}')
         
@@ -237,7 +544,7 @@ class FileProcessor:
             os.makedirs(extract_dir, exist_ok=True)
             
             # Extract ZIP
-            logger.info(f"🔍 Extracting {data_source} ZIP file...")
+            logger.info(f"???? Extracting {data_source} ZIP file...")
             if not self.extract_zip_encrypted(zip_content, password, extract_dir):
                 result['metadata']['error'] = 'ZIP extraction failed'
                 return result
