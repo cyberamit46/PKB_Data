@@ -1,0 +1,14 @@
+# AMFI NAV Parser Requirements
+# Independent of Core Ledger project
+
+# Core dependencies
+requests>=2.31.0
+pandas>=2.0.0
+python-dotenv>=1.0.0
+supabase>=2.0.0
+
+# Optional: For better performance
+numpy>=1.24.0
+
+# Optional: For enhanced logging
+colorlog>=6.7.0

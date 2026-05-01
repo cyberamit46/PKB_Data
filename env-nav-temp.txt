@@ -1,0 +1,9 @@
+# NAV Project Environment Variables Setup
+# Replace these with your actual SUPABASE_URL_NAV and SUPABASE_SECRET_ROLE_KEY_NAV
+# Format: https://your-project.supabase.co
+
+SUPABASE_URL_NAV=https://your-project.supabase.co
+SUPABASE_SECRET_ROLE_KEY_NAV=your_actual_supabase_secret_role_key_nav_here
+
+# CAMS ZIP Password (if needed)
+CAMS_ZIP_PASSWORD=c@ms@wbr

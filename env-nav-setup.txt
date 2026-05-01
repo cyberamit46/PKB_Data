@@ -1,0 +1,5 @@
+# NAV Project Environment Variables Setup
+# Please replace these with your actual SUPABASE_URL_NAV and SUPABASE_SECRET_ROLE_KEY_NAV
+
+SUPABASE_URL_NAV=your_actual_supabase_url_nav_here
+SUPABASE_SECRET_ROLE_KEY_NAV=your_actual_supabase_secret_role_key_nav_here

@@ -1,0 +1,116 @@
+name: AMFI NAV Daily Sync
+
+# Trigger every day at 9:00 PM IST (3:30 PM UTC)
+# IST = UTC + 5:30, so 9:00 PM IST = 3:30 PM UTC
+on:
+  schedule:
+    - cron: '30 15 * * *'  # 3:30 PM UTC = 9:00 PM IST
+  workflow_dispatch:  # Allow manual triggering
+
+jobs:
+  sync-amfi-nav:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.11'
+    
+    - name: Cache pip dependencies
+      uses: actions/cache@v3
+      with:
+        path: ~/.cache/pip
+        key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements.txt') }}
+        restore-keys: |
+          ${{ runner.os }}-pip-
+    
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install requests pandas python-dotenv supabase
+    
+    - name: Create Resources directory
+      run: |
+        mkdir -p Resources
+    
+    - name: Setup environment variables
+      run: |
+        cat > Resources/.env << EOF
+        SUPABASE_URL_NAV=${{ secrets.SUPABASE_URL_NAV }}
+        SUPABASE_KEY_NAV=${{ secrets.SUPABASE_KEY_NAV }}
+        SUPABASE_SECRET_ROLE_KEY_NAV=${{ secrets.SUPABASE_SECRET_ROLE_KEY_NAV }}
+        EOF
+    
+    - name: Run AMFI NAV Parser
+      run: |
+        python amfi_nav_parser.py
+    
+    - name: Upload log file
+      if: always()
+      uses: actions/upload-artifact@v3
+      with:
+        name: amfi-nav-logs
+        path: |
+          amfi_nav_*.log
+        retention-days: 30
+    
+    - name: Send notification on failure
+      if: failure()
+      uses: actions/github-script@v6
+      with:
+        script: |
+          const { owner, repo } = context.repo;
+          const sha = context.sha;
+          const runId = context.runId;
+          
+          github.rest.issues.create({
+            owner,
+            repo,
+            title: `🚨 AMFI NAV Sync Failed - ${new Date().toISOString().split('T')[0]}`,
+            body: `
+          ## AMFI NAV Daily Sync Failure
+          
+          **Date:** ${new Date().toISOString()}
+          **Run ID:** ${runId}
+          **Commit:** ${sha}
+          
+          Please check the workflow logs and investigate the issue.
+          
+          [View Workflow Logs](https://github.com/${owner}/${repo}/actions/runs/${runId})
+          `,
+            labels: ['bug', 'critical', 'amfi-nav']
+          });
+
+  # Optional: Health check job
+  health-check:
+    runs-on: ubuntu-latest
+    needs: sync-amfi-nav
+    if: always()
+    
+    steps:
+    - name: Check AMFI data availability
+      run: |
+        echo "Checking AMFI data availability..."
+        
+        # Check if AMFI website is accessible
+        if curl -f -s "https://www.amfiindia.com/spages/NAVAll.txt" > /dev/null; then
+          echo "✅ AMFI website is accessible"
+        else
+          echo "❌ AMFI website is not accessible"
+          exit 1
+        fi
+        
+        # Check if data is recent (should be today's date)
+        DATA=$(curl -s "https://www.amfiindia.com/spages/NAVAll.txt" | head -10)
+        TODAY=$(date +%d-%b-%Y | awk '{print toupper($0)}')
+        
+        if echo "$DATA" | grep -q "$TODAY"; then
+          echo "✅ Today's NAV data is available"
+        else
+          echo "⚠️ Today's NAV data might not be available yet"
+          echo "This is normal if running before AMFI publishes the data"
+        fi
